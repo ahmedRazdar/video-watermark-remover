@@ -4,11 +4,10 @@
 from __future__ import annotations
 
 import dataclasses
+import importlib
 import tempfile
 from pathlib import Path
 from typing import Any
-
-import importlib
 
 import cv2
 import streamlit as st
@@ -20,24 +19,22 @@ import remover
 # Streamlit keeps imports in memory across reruns; reload after code changes.
 importlib.reload(remover)
 
-from remover import (
-    FFmpegNotFoundError,
-    InpaintMethod,
-    InvalidBoundingBoxError,
-    NoRegionsError,
-    RemovalConfig,
-    RemovalError,
-    UnsupportedFormatError,
-    VideoInfo,
-    VideoOpenError,
-    WatermarkBox,
-    create_static_mask,
-    draw_boxes_overlay,
-    draw_mask_overlay,
-    read_video_frame,
-    remove_watermark,
-    validate_input_video,
-)
+FFmpegNotFoundError = remover.FFmpegNotFoundError
+InpaintMethod = remover.InpaintMethod
+InvalidBoundingBoxError = remover.InvalidBoundingBoxError
+NoRegionsError = remover.NoRegionsError
+RemovalConfig = remover.RemovalConfig
+RemovalError = remover.RemovalError
+UnsupportedFormatError = remover.UnsupportedFormatError
+VideoInfo = remover.VideoInfo
+VideoOpenError = remover.VideoOpenError
+WatermarkBox = remover.WatermarkBox
+create_static_mask = remover.create_static_mask
+draw_boxes_overlay = remover.draw_boxes_overlay
+draw_mask_overlay = remover.draw_mask_overlay
+read_video_frame = remover.read_video_frame
+remove_watermark = remover.remove_watermark
+validate_input_video = remover.validate_input_video
 
 DEFAULT_INPAINT_RADIUS = getattr(remover, "DEFAULT_INPAINT_RADIUS", 3.0)
 DEFAULT_MASK_SHRINK_PX = getattr(remover, "DEFAULT_MASK_SHRINK_PX", 2)
