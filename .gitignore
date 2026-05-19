@@ -1,0 +1,12 @@
+venv/
+.venv/
+__pycache__/
+*.py[cod]
+.env
+*.mp4
+*.avi
+*.mov
+output/
+test_assets/
+.DS_Store
+Thumbs.db

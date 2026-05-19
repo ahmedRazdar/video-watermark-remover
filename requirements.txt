@@ -1,0 +1,11 @@
+# Core computer vision
+opencv-python>=4.8.0
+numpy>=1.24.0
+
+# Progress reporting (useful when processing long videos)
+tqdm>=4.66.0
+
+# Local web UI
+streamlit>=1.32.0
+streamlit-cropper>=0.2.1
+Pillow>=10.0.0
