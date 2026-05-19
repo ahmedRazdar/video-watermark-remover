@@ -10,3 +10,8 @@ output/
 test_assets/
 .DS_Store
 Thumbs.db
+.pytest_cache/
+.coverage
+htmlcov/
+coverage.xml
+.ruff_cache/

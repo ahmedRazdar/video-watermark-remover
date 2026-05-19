@@ -1,7 +1,8 @@
 # Video Watermark Remover
 
-Local tool to remove **static** watermarks from videos using OpenCV inpainting and FFmpeg H.264 encoding. Includes a Streamlit web UI and a CLI.
+[![CI](https://github.com/ahmedRazdar/video-watermark-remover/actions/workflows/ci.yml/badge.svg)](https://github.com/ahmedRazdar/video-watermark-remover/actions/workflows/ci.yml)
 
+Local tool to remove **static** watermarks from videos using OpenCV inpainting and FFmpeg H.264 encoding. Includes a Streamlit web UI and a CLI.
 ## Features
 
 - **Static region masking** — select watermark area(s) once on frame 0; same coordinates applied to every frame
@@ -46,10 +47,55 @@ Optional flags: `--radius 4`, `--method telea`, `--crf 18`, `--preset medium`
 
 ## Tests
 
+Install dev dependencies:
+
 ```powershell
-.\venv\Scripts\python.exe scripts\create_test_video.py
-.\venv\Scripts\python.exe scripts\run_tests.py
+pip install -r requirements-dev.txt
 ```
+
+Run all tests:
+
+```powershell
+pytest tests/ -v
+```
+
+Unit tests only (no FFmpeg pipeline):
+
+```powershell
+pytest tests/ -v -m "not integration"
+```
+
+Legacy wrapper:
+
+```powershell
+python scripts/run_tests.py
+```
+
+## Docker
+
+Build and run the Streamlit UI:
+
+```powershell
+docker compose up --build
+```
+
+Open http://localhost:8501
+
+Or with plain Docker:
+
+```powershell
+docker build -t video-watermark-remover .
+docker run -p 8501:8501 video-watermark-remover
+```
+
+## CI/CD
+
+GitHub Actions (`.github/workflows/ci.yml`) on every push/PR to `main`:
+
+- **Ruff** lint on source and tests
+- **pytest** unit + integration tests (Ubuntu + FFmpeg)
+- **Coverage** report
+- **Docker** image build verification
 
 ## Project layout
 
@@ -58,8 +104,11 @@ Optional flags: `--radius 4`, `--method telea`, `--crf 18`, `--preset medium`
 | `remover.py` | Core processing pipeline |
 | `app.py` | Streamlit UI |
 | `check_env.py` | Environment diagnostic |
-| `scripts/` | Test video generator and smoke tests |
-
+| `tests/` | Pytest unit and integration tests |
+| `Dockerfile` | Container image for the web UI |
+| `docker-compose.yml` | One-command local deployment |
+| `.github/workflows/ci.yml` | CI pipeline |
+| `scripts/` | Helpers and test video generator |
 ## License
 
 MIT

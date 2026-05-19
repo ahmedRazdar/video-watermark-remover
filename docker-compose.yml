@@ -1,0 +1,11 @@
+services:
+  watermark-remover:
+    build: .
+    image: video-watermark-remover:latest
+    container_name: video-watermark-remover
+    ports:
+      - "8501:8501"
+    restart: unless-stopped
+    # Optional: mount a folder for local file access in advanced setups
+    # volumes:
+    #   - ./data:/data
