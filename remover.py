@@ -29,14 +29,20 @@ logger = logging.getLogger(__name__)
 
 SUPPORTED_EXTENSIONS = frozenset({".mp4", ".avi", ".mov", ".mkv", ".webm"})
 GC_INTERVAL_FRAMES = 120
-DEFAULT_INPAINT_RADIUS = 4.0
+DEFAULT_INPAINT_RADIUS = 3.0
 DEFAULT_CRF = 18
 DEFAULT_FFMPEG_PRESET = "medium"
+DEFAULT_MASK_SHRINK_PX = 2
+DEFAULT_MASK_FEATHER_PX = 3.0
+DEFAULT_SHARPEN_STRENGTH = 0.0
 
 __all__ = [
     "DEFAULT_CRF",
     "DEFAULT_FFMPEG_PRESET",
     "DEFAULT_INPAINT_RADIUS",
+    "DEFAULT_MASK_FEATHER_PX",
+    "DEFAULT_MASK_SHRINK_PX",
+    "DEFAULT_SHARPEN_STRENGTH",
     "AudioProcessingError",
     "FFmpegNotFoundError",
     "InpaintMethod",
@@ -52,11 +58,14 @@ __all__ = [
     "VideoOpenError",
     "WatermarkBox",
     "config_from_box",
+    "composite_inpaint",
     "create_static_mask",
     "draw_boxes_overlay",
     "draw_mask_overlay",
     "encode_video_ffmpeg",
     "inpaint_frame",
+    "prepare_processing_masks",
+    "sharpen_regions",
     "probe_video",
     "read_video_frame",
     "remove_watermark",
@@ -138,6 +147,9 @@ class RemovalConfig:
     boxes: list[WatermarkBox] = field(default_factory=list)
     method: InpaintMethod = InpaintMethod.TELEA
     inpaint_radius: float = DEFAULT_INPAINT_RADIUS
+    mask_shrink_px: int = DEFAULT_MASK_SHRINK_PX
+    mask_feather_px: float = DEFAULT_MASK_FEATHER_PX
+    sharpen_strength: float = DEFAULT_SHARPEN_STRENGTH
     crf: int = DEFAULT_CRF
     ffmpeg_preset: str = DEFAULT_FFMPEG_PRESET
 
@@ -281,6 +293,76 @@ def inpaint_frame(
     if not np.any(mask):
         return frame
     return cv2.inpaint(frame, mask, radius, method.to_opencv_flag())
+
+
+def prepare_processing_masks(
+    mask: np.ndarray,
+    shrink_px: int = 0,
+    feather_px: float = 0.0,
+) -> tuple[np.ndarray, np.ndarray]:
+    """
+    Build an inpaint mask (possibly eroded) and a soft alpha map for blending.
+
+    Shrinking limits inpainting to the watermark core; feathering blends the
+    filled region into surrounding pixels to reduce hard edges and smear.
+    """
+    if mask.ndim != 2:
+        raise RemovalError("Mask must be a single-channel uint8 image.")
+
+    inpaint_mask = mask.copy()
+    if shrink_px > 0:
+        kernel_size = shrink_px * 2 + 1
+        kernel = cv2.getStructuringElement(
+            cv2.MORPH_ELLIPSE,
+            (kernel_size, kernel_size),
+        )
+        eroded = cv2.erode(inpaint_mask, kernel, iterations=1)
+        if np.any(eroded):
+            inpaint_mask = eroded
+
+    if feather_px > 0:
+        ksize = int(max(3, round(feather_px * 2) + 1))
+        if ksize % 2 == 0:
+            ksize += 1
+        alpha = cv2.GaussianBlur(
+            mask.astype(np.float32) / 255.0,
+            (ksize, ksize),
+            feather_px,
+        )
+    else:
+        alpha = (mask > 0).astype(np.float32)
+
+    return inpaint_mask, np.clip(alpha, 0.0, 1.0)
+
+
+def composite_inpaint(
+    original: np.ndarray,
+    inpainted: np.ndarray,
+    alpha: np.ndarray,
+) -> np.ndarray:
+    """Blend inpainted pixels over the original using a per-pixel alpha map."""
+    if not np.any(alpha > 0):
+        return original
+    weight = alpha[..., np.newaxis]
+    blended = (
+        inpainted.astype(np.float32) * weight
+        + original.astype(np.float32) * (1.0 - weight)
+    )
+    return np.clip(blended, 0, 255).astype(np.uint8)
+
+
+def sharpen_regions(
+    frame: np.ndarray,
+    alpha: np.ndarray,
+    strength: float = 0.35,
+    sigma: float = 1.0,
+) -> np.ndarray:
+    """Apply mild unsharp masking only inside the watermark blend region."""
+    if strength <= 0 or not np.any(alpha > 0):
+        return frame
+    blurred = cv2.GaussianBlur(frame, (0, 0), sigma)
+    sharpened = cv2.addWeighted(frame, 1.0 + strength, blurred, -strength, 0)
+    return composite_inpaint(frame, sharpened, alpha)
 
 
 # ---------------------------------------------------------------------------
@@ -430,6 +512,8 @@ def encode_video_ffmpeg(
             str(crf),
             "-preset",
             preset,
+            "-tune",
+            "film",
             "-pix_fmt",
             "yuv420p",
             "-movflags",
@@ -454,10 +538,21 @@ def process_video_frames(
     No per-frame detection — coordinates are locked for the entire timeline.
     """
     radius = float(np.clip(config.inpaint_radius, 2.0, 8.0))
+    shrink_px = max(0, int(config.mask_shrink_px))
+    feather_px = max(0.0, float(config.mask_feather_px))
+    sharpen = max(0.0, float(config.sharpen_strength))
+    inpaint_mask, blend_alpha = prepare_processing_masks(
+        mask,
+        shrink_px=shrink_px,
+        feather_px=feather_px,
+    )
     logger.info(
-        "Static mask: %d region(s), inpaint radius=%.1f px, method=%s",
+        "Static mask: %d region(s), radius=%.1f, shrink=%d, feather=%.1f, sharpen=%.2f, method=%s",
         len(config.boxes),
         radius,
+        shrink_px,
+        feather_px,
+        sharpen,
         config.method.value,
     )
 
@@ -477,12 +572,15 @@ def process_video_frames(
             )
 
         for frame in _iter_frames(cap):
-            cleaned = inpaint_frame(
+            inpainted = inpaint_frame(
                 frame,
-                mask,
+                inpaint_mask,
                 method=config.method,
                 radius=radius,
             )
+            cleaned = composite_inpaint(frame, inpainted, blend_alpha)
+            if sharpen > 0:
+                cleaned = sharpen_regions(cleaned, blend_alpha, strength=sharpen)
             frames_processed += 1
             _write_frame_png(cleaned, frames_dir / f"frame_{frames_processed:06d}.png")
             del frame, cleaned
@@ -633,6 +731,9 @@ def config_from_box(
     box: WatermarkBox,
     method: InpaintMethod = InpaintMethod.TELEA,
     inpaint_radius: float = DEFAULT_INPAINT_RADIUS,
+    mask_shrink_px: int = DEFAULT_MASK_SHRINK_PX,
+    mask_feather_px: float = DEFAULT_MASK_FEATHER_PX,
+    sharpen_strength: float = DEFAULT_SHARPEN_STRENGTH,
     crf: int = DEFAULT_CRF,
     ffmpeg_preset: str = DEFAULT_FFMPEG_PRESET,
 ) -> RemovalConfig:
@@ -643,6 +744,9 @@ def config_from_box(
         boxes=[box],
         method=method,
         inpaint_radius=inpaint_radius,
+        mask_shrink_px=mask_shrink_px,
+        mask_feather_px=mask_feather_px,
+        sharpen_strength=sharpen_strength,
         crf=crf,
         ffmpeg_preset=ffmpeg_preset,
     )
@@ -752,7 +856,25 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--radius",
         type=float,
         default=DEFAULT_INPAINT_RADIUS,
-        help="Inpaint radius in pixels (3–5 recommended)",
+        help="Inpaint radius in pixels (2–4 recommended)",
+    )
+    parser.add_argument(
+        "--shrink",
+        type=int,
+        default=DEFAULT_MASK_SHRINK_PX,
+        help="Erode mask inward before inpainting (px)",
+    )
+    parser.add_argument(
+        "--feather",
+        type=float,
+        default=DEFAULT_MASK_FEATHER_PX,
+        help="Soft blend width at mask edges (px)",
+    )
+    parser.add_argument(
+        "--sharpen",
+        type=float,
+        default=DEFAULT_SHARPEN_STRENGTH,
+        help="Unsharp strength on watermark region only (0=off, try 0.2–0.4)",
     )
     parser.add_argument("--crf", type=int, default=DEFAULT_CRF, help="H.264 CRF (18 ≈ visually lossless)")
     parser.add_argument(
@@ -794,6 +916,9 @@ def main(argv: list[str] | None = None) -> int:
         box=box,
         method=InpaintMethod(args.method),
         inpaint_radius=args.radius,
+        mask_shrink_px=args.shrink,
+        mask_feather_px=args.feather,
+        sharpen_strength=args.sharpen,
         crf=args.crf,
         ffmpeg_preset=args.preset,
     )

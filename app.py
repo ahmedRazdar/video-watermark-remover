@@ -3,9 +3,12 @@
 
 from __future__ import annotations
 
+import dataclasses
 import tempfile
 from pathlib import Path
 from typing import Any
+
+import importlib
 
 import cv2
 import streamlit as st
@@ -13,6 +16,10 @@ from PIL import Image
 from streamlit_cropper import st_cropper
 
 import remover
+
+# Streamlit keeps imports in memory across reruns; reload after code changes.
+importlib.reload(remover)
+
 from remover import (
     FFmpegNotFoundError,
     InpaintMethod,
@@ -32,7 +39,26 @@ from remover import (
     validate_input_video,
 )
 
-DEFAULT_INPAINT_RADIUS = getattr(remover, "DEFAULT_INPAINT_RADIUS", 4.0)
+DEFAULT_INPAINT_RADIUS = getattr(remover, "DEFAULT_INPAINT_RADIUS", 3.0)
+DEFAULT_MASK_SHRINK_PX = getattr(remover, "DEFAULT_MASK_SHRINK_PX", 2)
+DEFAULT_MASK_FEATHER_PX = getattr(remover, "DEFAULT_MASK_FEATHER_PX", 3.0)
+DEFAULT_SHARPEN_STRENGTH = getattr(remover, "DEFAULT_SHARPEN_STRENGTH", 0.0)
+
+_REMOVAL_CONFIG_FIELDS = {f.name for f in dataclasses.fields(RemovalConfig)}
+_QUALITY_FIELDS = ("mask_shrink_px", "mask_feather_px", "sharpen_strength")
+
+
+def _ensure_remover_version() -> None:
+    missing = [name for name in _QUALITY_FIELDS if name not in _REMOVAL_CONFIG_FIELDS]
+    if missing:
+        st.error(
+            "The running app is using an outdated `remover` module "
+            f"(missing: {', '.join(missing)}). "
+            "Stop Streamlit with **Ctrl+C** in the terminal, then start again:\n\n"
+            "`.\venv\\Scripts\\python.exe -m streamlit run app.py`"
+        )
+        st.stop()
+
 
 ALLOWED_EXTENSIONS = frozenset({".mp4", ".avi", ".mov"})
 APP_DIR = Path(tempfile.gettempdir()) / "video_watermark_remover"
@@ -121,7 +147,7 @@ def _boxes_for_upload(upload_key: str) -> list[WatermarkBox]:
     return st.session_state.watermark_boxes
 
 
-def _render_settings() -> tuple[InpaintMethod, float, str, int]:
+def _render_settings() -> tuple[InpaintMethod, float, int, float, float, str, int]:
     st.sidebar.header("Inpainting")
     method_label = st.sidebar.selectbox(
         "Algorithm",
@@ -135,7 +161,30 @@ def _render_settings() -> tuple[InpaintMethod, float, str, int]:
         max_value=8.0,
         value=DEFAULT_INPAINT_RADIUS,
         step=0.5,
-        help="Keep small (3–5) so only the logo area is blended.",
+        help="Lower = sharper edges, less smear. Try 2–4.",
+    )
+    shrink = st.sidebar.slider(
+        "Mask shrink (px)",
+        min_value=0,
+        max_value=8,
+        value=DEFAULT_MASK_SHRINK_PX,
+        help="Inpaint only the center of the box; edges blend from original.",
+    )
+    feather = st.sidebar.slider(
+        "Edge feather (px)",
+        min_value=0.0,
+        max_value=12.0,
+        value=DEFAULT_MASK_FEATHER_PX,
+        step=0.5,
+        help="Soft transition at box borders to hide seams.",
+    )
+    sharpen = st.sidebar.slider(
+        "Regional sharpen",
+        min_value=0.0,
+        max_value=0.8,
+        value=DEFAULT_SHARPEN_STRENGTH,
+        step=0.05,
+        help="Mild unsharp inside the watermark area only (0 = off).",
     )
 
     st.sidebar.header("Output quality")
@@ -149,9 +198,9 @@ def _render_settings() -> tuple[InpaintMethod, float, str, int]:
         min_value=15,
         max_value=23,
         value=18,
-        help="18 is visually lossless for the rest of the frame.",
+        help="Lower = higher quality. 16–18 keeps the rest of the frame crisp.",
     )
-    return method, radius, preset, crf
+    return method, radius, shrink, feather, sharpen, preset, crf
 
 
 def _interactive_crop_rect(
@@ -200,6 +249,7 @@ def _render_box_list(boxes: list[WatermarkBox]) -> None:
 
 
 def main() -> None:
+    _ensure_remover_version()
     st.set_page_config(
         page_title="Video Watermark Remover",
         page_icon="🎬",
@@ -213,7 +263,7 @@ def main() -> None:
     st.markdown(
         "Upload a video, mark each **static** watermark once on the first frame, "
         "then process. Regions stay locked at the same pixel coordinates for the "
-        "entire video — fast and blur-free."
+        "entire video. Use tight boxes and the quality sliders to limit blur in the logo area."
     )
 
     uploaded = st.file_uploader("Choose a video", type=["mp4", "avi", "mov"])
@@ -247,7 +297,7 @@ def main() -> None:
     info: VideoInfo = st.session_state.video_info
     boxes = _boxes_for_upload(upload_key)
 
-    method, radius, preset, crf = _render_settings()
+    method, radius, shrink, feather, sharpen, preset, crf = _render_settings()
 
     col_meta1, col_meta2, col_meta3, col_meta4 = st.columns(4)
     col_meta1.metric("Resolution", f"{info.width} × {info.height}")
@@ -321,6 +371,9 @@ def main() -> None:
             boxes=list(boxes),
             method=method,
             inpaint_radius=radius,
+            mask_shrink_px=shrink,
+            mask_feather_px=feather,
+            sharpen_strength=sharpen,
             crf=crf,
             ffmpeg_preset=preset,
         )

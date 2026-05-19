@@ -43,7 +43,22 @@ Open http://localhost:8501
 .\venv\Scripts\python.exe remover.py input.mp4 output.mp4 --x 420 --y 280 --width 180 --height 48
 ```
 
-Optional flags: `--radius 4`, `--method telea`, `--crf 18`, `--preset medium`
+Optional flags: `--radius 3`, `--shrink 2`, `--feather 3`, `--sharpen 0.3`, `--method telea`, `--crf 18`, `--preset medium`
+
+## Quality tips
+
+Inpainting **fills** the watermark area from nearby pixels — it cannot invent detail that was never in the video. The rest of the frame is left unchanged; only the boxed region is blended.
+
+| Setting | Effect |
+|---------|--------|
+| **Tight bounding box** | Draw only over the logo/text, not extra background |
+| **Inpaint radius (2–4)** | Lower = less smear inside the logo |
+| **Mask shrink** | Inpaint the center; original pixels at the box edge blend back in |
+| **Edge feather** | Soft transition so the patch does not look like a hard rectangle |
+| **Regional sharpen** | Mild unsharp inside the watermark area only (try 0.2–0.4) |
+| **CRF 16–18, preset slow** | Keeps H.264 re-encode visually close to the source |
+
+For moving watermarks or film-grade restoration, you would need ML-based tools (e.g. LaMa, ProPainter) — out of scope for this lightweight local tool.
 
 ## Tests
 

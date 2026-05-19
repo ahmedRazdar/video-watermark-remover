@@ -7,13 +7,14 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+import remover
 from remover import (
-    InvalidBoundingBoxError,
-    NoRegionsError,
-    UnsupportedFormatError,
     WatermarkBox,
+    composite_inpaint,
     create_static_mask,
     inpaint_frame,
+    prepare_processing_masks,
+    sharpen_regions,
     validate_box,
     validate_boxes,
     validate_extension,
@@ -26,7 +27,7 @@ class TestValidateExtension:
     def test_rejects_unknown_extension(self, tmp_path: Path) -> None:
         bad = tmp_path / "file.xyz"
         bad.write_bytes(b"data")
-        with pytest.raises(UnsupportedFormatError):
+        with pytest.raises(remover.UnsupportedFormatError):
             validate_extension(bad)
 
     def test_accepts_mp4(self, tmp_path: Path) -> None:
@@ -41,18 +42,18 @@ class TestValidateBox:
 
     def test_rejects_negative_origin(self) -> None:
         box = WatermarkBox(x=-1, y=0, width=10, height=10)
-        with pytest.raises(InvalidBoundingBoxError):
+        with pytest.raises(remover.InvalidBoundingBoxError):
             validate_box(box, SAMPLE_WIDTH, SAMPLE_HEIGHT)
 
     def test_rejects_box_outside_frame(self) -> None:
         box = WatermarkBox(x=0, y=0, width=SAMPLE_WIDTH + 1, height=10)
-        with pytest.raises(InvalidBoundingBoxError):
+        with pytest.raises(remover.InvalidBoundingBoxError):
             validate_box(box, SAMPLE_WIDTH, SAMPLE_HEIGHT)
 
 
 class TestValidateBoxes:
     def test_rejects_empty_list(self) -> None:
-        with pytest.raises(NoRegionsError):
+        with pytest.raises(remover.NoRegionsError):
             validate_boxes([], SAMPLE_WIDTH, SAMPLE_HEIGHT)
 
     def test_multiple_boxes(self) -> None:
@@ -78,6 +79,31 @@ class TestStaticMask:
         mask = create_static_mask((200, 200, 3), boxes)
         assert mask[10, 10] == 255
         assert mask[110, 115] == 255
+
+
+class TestProcessingMasks:
+    def test_prepare_shrinks_inpaint_mask(self) -> None:
+        mask = np.zeros((100, 100), dtype=np.uint8)
+        mask[40:60, 40:60] = 255
+        inpaint_mask, _ = prepare_processing_masks(mask, shrink_px=3, feather_px=0.0)
+        assert inpaint_mask.sum() < mask.sum()
+        assert np.any(inpaint_mask)
+
+    def test_composite_preserves_outside_region(self) -> None:
+        original = np.full((32, 32, 3), 100, dtype=np.uint8)
+        inpainted = np.full((32, 32, 3), 200, dtype=np.uint8)
+        alpha = np.zeros((32, 32), dtype=np.float32)
+        alpha[10:20, 10:20] = 1.0
+        out = composite_inpaint(original, inpainted, alpha)
+        assert np.all(out[0, 0] == 100)
+        assert np.all(out[15, 15] == 200)
+
+    def test_sharpen_regions_noop_when_disabled(self) -> None:
+        frame = np.random.randint(0, 255, (24, 24, 3), dtype=np.uint8)
+        alpha = np.zeros((24, 24), dtype=np.float32)
+        alpha[8:16, 8:16] = 1.0
+        out = sharpen_regions(frame, alpha, strength=0.0)
+        np.testing.assert_array_equal(out, frame)
 
 
 class TestInpaintFrame:
